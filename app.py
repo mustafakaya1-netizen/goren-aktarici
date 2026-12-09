@@ -488,4 +488,13 @@ def arayuz_olustur():
         fg="white",
         command=baslat
     )
-    btn_baslat.pack(pady=(0, 15), ipadx=1
+    btn_baslat.pack(pady=(0, 15), ipadx=15, ipady=5)
+
+    pencere.mainloop()
+
+
+if __name__ == "__main__":
+    try:
+        arayuz_olustur()
+    except Exception:
+        acilis_hatasi_yaz(f"Arayuz acilis hatasi:\n{traceback.format_exc()}")
