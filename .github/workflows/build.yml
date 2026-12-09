@@ -11,24 +11,24 @@ jobs:
 
     steps:
       - name: Depoyu indir
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Python 3.11 kur
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
 
       - name: Gerekli kutuphaneleri yukle
         run: |
           python -m pip install --upgrade pip
-          pip install pymupdf rapidocr-onnxruntime python-pptx pyinstaller
+          pip install pymupdf rapidocr-onnxruntime onnxruntime python-pptx pyinstaller
 
       - name: Tek dosyalik EXE olustur
         run: |
-          pyinstaller --noconfirm --onefile --windowed --name "GOREN_Aktarici" --collect-all rapidocr_onnxruntime app.py
+          pyinstaller --noconfirm --onefile --windowed --name "GOREN_Aktarici" --collect-all rapidocr_onnxruntime --collect-all onnxruntime app.py
 
       - name: EXE dosyasini cikti olarak yukle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: GOREN_Aktarici_Windows
           path: dist/GOREN_Aktarici.exe
