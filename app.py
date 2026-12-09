@@ -1,4 +1,4 @@
-app_code = r'''import os
+import os
 import sys
 import re
 import traceback
@@ -539,50 +539,3 @@ if __name__ == "__main__":
         hedef = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "hata_log.txt")
         with open(hedef, "w", encoding="utf-8") as f:
             f.write(traceback.format_exc())
-'''
-
-yml_code = r'''name: Windows EXE Derle
-
-on:
-  push:
-    branches: [ main ]
-  workflow_dispatch:
-
-jobs:
-  build-exe:
-    runs-on: windows-latest
-
-    steps:
-      - name: Depoyu indir
-        uses: actions/checkout@v4
-
-      - name: Python 3.11 kur
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Gerekli kutuphaneleri yukle
-        run: |
-          python -m pip install --upgrade pip
-          pip install pymupdf rapidocr-onnxruntime python-pptx openpyxl pyinstaller
-
-      - name: Tek dosyalik EXE olustur
-        run: |
-          pyinstaller --noconfirm --onefile --console --name "GOREN_Aktarici" --collect-all rapidocr_onnxruntime app.py
-
-      - name: EXE dosyasini cikti olarak yukle
-        uses: actions/upload-artifact@v4
-        with:
-          name: GOREN_Aktarici_Windows
-          path: dist\GOREN_Aktarici.exe
-'''
-
-with open("app.py", "w", encoding="utf-8") as f:
-    f.write(app_code.strip() + "\n")
-
-with open("build.yml", "w", encoding="utf-8") as f:
-    f.write(yml_code.strip() + "\n")
-
-import py_compile
-py_compile.compile("app.py", doraise=True)
-print("DERLEME DOGRULAMASI BASARILI!")
