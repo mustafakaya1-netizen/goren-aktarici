@@ -85,6 +85,7 @@ def pdf_ocr_kutulari_getir(pdf_path, ocr_engine):
     sayfalar = []
     for page_num in range(len(doc)):
         pix = doc[page_num].get_pixmap(dpi=250)
+        w, h = float(pix.width), float(pix.height)
         result, _ = ocr_engine(pix.tobytes("png"))
         kutular = []
         if result:
@@ -92,15 +93,15 @@ def pdf_ocr_kutulari_getir(pdf_path, ocr_engine):
                 xs = [pt[0] for pt in box]
                 ys = [pt[1] for pt in box]
                 kutular.append({
-                    "x": sum(xs) / 4.0,
-                    "y": sum(ys) / 4.0,
+                    "x": (sum(xs) / 4.0) / w * 1000.0,
+                    "y": (sum(ys) / 4.0) / h * 1000.0,
                     "text": text.strip()
                 })
         sayfalar.append(kutular)
     return sayfalar
 
 
-def satirlara_bol(kutular, y_tolerans=15):
+def satirlara_bol(kutular, y_tolerans=11.0):
     satirlar = []
     for k in sorted(kutular, key=lambda item: item["y"]):
         for s in satirlar:
@@ -129,7 +130,7 @@ def ust_kart_degeri_bul(ilk_sayfa, baslik_kutu, ust_sinir_y):
         adaylar,
         key=lambda c: abs(c["x"] - baslik_kutu["x"]) + (c["y"] - baslik_kutu["y"]) * 0.4
     )
-    return en_yakin["text"].strip() if abs(en_yakin["x"] - baslik_kutu["x"]) < 200 else ""
+    return en_yakin["text"].strip() if abs(en_yakin["x"] - baslik_kutu["x"]) < 140 else ""
 
 
 def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
@@ -152,18 +153,27 @@ def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
         return None
 
     ilk_sayfa = sayfalar[0] if sayfalar else []
-    satirlar = satirlara_bol(ilk_sayfa)
+    satirlar = satirlara_bol(ilk_sayfa, y_tolerans=11.0)
 
-    sira_kutu = next(
-        (k for k in ilk_sayfa if normalize_tr(k["text"]) == "SIRA"
-         or (normalize_tr(k["text"]).startswith("SIRA") and len(normalize_tr(k["text"])) <= 6)),
-        None
-    )
-    header_y = sira_kutu["y"] if sira_kutu else 350
+    sira_kutu = None
+    for k in ilk_sayfa:
+        t = re.sub(r"[^A-Z0-9]", "", normalize_tr(k["text"]))
+        if t in ("SIRA", "SLRA", "5IRA"):
+            sira_kutu = k
+            break
+
+    if not sira_kutu:
+        ref_kutu = next(
+            (k for k in ilk_sayfa if "DEGISIM" in normalize_tr(k["text"]) or "ORTALAMASI" in normalize_tr(k["text"])),
+            None
+        )
+        header_y = ref_kutu["y"] if ref_kutu else 180.0
+    else:
+        header_y = sira_kutu["y"]
 
     onceki_kart, donem_ici_kart, fark_kart = None, None, None
     for k in ilk_sayfa:
-        if k["y"] >= header_y - 25:
+        if k["y"] >= header_y - 15:
             continue
         t = normalize_tr(k["text"])
         if "ONCEKI" in t and "PUANI" in t:
@@ -173,16 +183,16 @@ def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
         elif t == "FARK":
             fark_kart = k
 
-    kurum_onceki = ust_kart_degeri_bul(ilk_sayfa, onceki_kart, header_y - 10)
-    kurum_donem_ici = ust_kart_degeri_bul(ilk_sayfa, donem_ici_kart, header_y - 10)
-    kurum_fark = ust_kart_degeri_bul(ilk_sayfa, fark_kart, header_y - 10)
+    kurum_onceki = ust_kart_degeri_bul(ilk_sayfa, onceki_kart, header_y - 5)
+    kurum_donem_ici = ust_kart_degeri_bul(ilk_sayfa, donem_ici_kart, header_y - 5)
+    kurum_fark = ust_kart_degeri_bul(ilk_sayfa, fark_kart, header_y - 5)
 
     sutun_x = {}
-    header_kutular = [k for k in ilk_sayfa if abs(k["y"] - header_y) <= 45]
+    header_kutular = [k for k in ilk_sayfa if abs(k["y"] - header_y) <= 28.0]
     x_gruplar = []
     for hk in sorted(header_kutular, key=lambda item: item["x"]):
         for g in x_gruplar:
-            if abs(g["x"] - hk["x"]) < 38:
+            if abs(g["x"] - hk["x"]) < 26.0:
                 g["kutular"].append(hk)
                 g["x"] = sum(item["x"] for item in g["kutular"]) / len(g["kutular"])
                 break
@@ -192,38 +202,51 @@ def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
     for g in x_gruplar:
         g["kutular"].sort(key=lambda item: item["y"])
         birlesik = normalize_tr(" ".join(item["text"] for item in g["kutular"]))
-        if "SIRA" in birlesik:
+        temiz_b = re.sub(r"[^A-Z0-9 ]", "", birlesik).strip()
+        if any(w in temiz_b for w in ("SIRA", "SLRA", "5IRA")):
             sutun_x["SIRA"] = g["x"]
-        elif "ONCEKI" in birlesik and "DONEM" in birlesik:
+        elif "ONCEKI" in temiz_b and "DONEM" in temiz_b:
             sutun_x["ONCEKI_DONEM"] = g["x"]
-        elif birlesik == "A":
+        elif temiz_b == "A":
             sutun_x["A"] = g["x"]
-        elif birlesik == "B":
+        elif temiz_b == "B":
             sutun_x["B"] = g["x"]
-        elif "DONEM ICI" in birlesik and "PUAN" not in birlesik:
+        elif "DONEM ICI" in temiz_b and "PUAN" not in temiz_b:
             sutun_x["DONEM_ICI"] = g["x"]
-        elif "ONCEKI" in birlesik and "PUAN" in birlesik:
+        elif "ONCEKI" in temiz_b and "PUAN" in temiz_b:
             sutun_x["ONCEKI_PUAN"] = g["x"]
-        elif "DONEM ICI" in birlesik and "PUAN" in birlesik:
+        elif "DONEM ICI" in temiz_b and "PUAN" in temiz_b:
             sutun_x["DONEM_ICI_PUAN"] = g["x"]
-        elif "ORTALAMASI" in birlesik:
+        elif "ORTALAMASI" in temiz_b:
             sutun_x["IL_ORT"] = g["x"]
-        elif "DEGISIM" in birlesik or "YUZDESI" in birlesik:
+        elif "DEGISIM" in temiz_b or "YUZDESI" in temiz_b:
             sutun_x["DEGISIM"] = g["x"]
-        elif "FARK" in birlesik:
+        elif "FARK" in temiz_b:
             sutun_x["FARK_PDF"] = g["x"]
-        elif "MUAF" in birlesik:
+        elif "MUAF" in temiz_b:
             sutun_x["MUAF"] = g["x"]
 
-    gostergeler = {}
-    sira_x = sutun_x.get("SIRA", sira_kutu["x"] if sira_kutu else 60)
+    if "SIRA" in sutun_x:
+        sira_x = sutun_x["SIRA"]
+    elif sira_kutu:
+        sira_x = sira_kutu["x"]
+    else:
+        sol_rakamlar = [
+            k["x"] for k in ilk_sayfa
+            if k["y"] > header_y + 10 and k["x"] < 150
+            and re.sub(r"[^\d]", "", k["text"]) in GOSTERGE_SLAYT_MAP
+        ]
+        sira_x = (sum(sol_rakamlar) / len(sol_rakamlar)) if sol_rakamlar else 50.0
 
+    gostergeler = {}
     for s in satirlar:
-        if s["y"] <= header_y + 18 or not s["ogeler"]:
+        if s["y"] <= header_y + 10 or not s["ogeler"]:
             continue
+
         sira_aday = min(s["ogeler"], key=lambda o: abs(o["x"] - sira_x))
-        if abs(sira_aday["x"] - sira_x) > 55:
+        if abs(sira_aday["x"] - sira_x) > 45.0:
             continue
+
         sira_temiz = re.sub(r"[^\d]", "", sira_aday["text"])
         if sira_temiz not in GOSTERGE_SLAYT_MAP:
             continue
@@ -232,6 +255,7 @@ def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
             "onceki_donem": "", "A": "", "B": "", "donem_ici": "",
             "onceki_puan": "", "donem_ici_puan": "", "fark": ""
         }
+
         if "ONCEKI_PUAN" in sutun_x and "DONEM_ICI_PUAN" in sutun_x:
             alan_map = {
                 "ONCEKI_DONEM": "onceki_donem",
@@ -248,7 +272,7 @@ def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
                 if not re.match(r"^[+-]?\s*\d+(?:[.,]\d+)?$", metin):
                     continue
                 en_yakin = min(sutun_x.keys(), key=lambda col: abs(sutun_x[col] - oge["x"]))
-                if abs(sutun_x[en_yakin] - oge["x"]) < 65 and en_yakin in alan_map:
+                if abs(sutun_x[en_yakin] - oge["x"]) < 48.0 and en_yakin in alan_map:
                     sv[alan_map[en_yakin]] = metin
         else:
             sayilar = []
@@ -368,7 +392,6 @@ def adim2_excelden_sunuma(klasor, log_fn):
 
     prs = Presentation(sablon_yolu)
 
-    # Slayt 4 (indeks 3) güncelleme
     ozet_tablo = slayt_tablosu_bul(prs.slides[3])
     if ozet_tablo:
         for row_vals in ws_ozet.iter_rows(min_row=2, values_only=True):
@@ -386,7 +409,6 @@ def adim2_excelden_sunuma(klasor, log_fn):
                     hucre_guncelle(row.cells[3], val_fark)
                     break
 
-    # Gösterge Slaytları (7, 9, 11, ..., 31) güncelleme
     for row_vals in ws_detay.iter_rows(min_row=2, values_only=True):
         if not row_vals or not row_vals[0] or not row_vals[1]:
             continue
