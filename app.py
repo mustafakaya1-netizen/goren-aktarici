@@ -136,14 +136,9 @@ def ust_kart_degeri_bul(ilk_sayfa, baslik_kutu, ust_sinir_y):
 
 
 def sutun_baslik_konumlari_bul(ilk_sayfa, header_y):
-    """
-    Sütun başlıklarını ('Önceki Dönem', 'A', 'B', 'Dönem İçi', 'Önceki Puan', 'Dönem İçi Puan', 'Fark %')
-    tek tek anahtar kelimelere göre doğrudan X koordinatlarıyla bulur.
-    """
     sutun_x = {}
     header_kutular = [k for k in ilk_sayfa if abs(k["y"] - header_y) <= 32.0]
 
-    # X koordinatına göre dar toleransla (18.0) dikey başlık satırlarını birleştir
     x_gruplar = []
     for hk in sorted(header_kutular, key=lambda item: item["x"]):
         for g in x_gruplar:
@@ -154,7 +149,6 @@ def sutun_baslik_konumlari_bul(ilk_sayfa, header_y):
         else:
             x_gruplar.append({"x": hk["x"], "kutular": [hk]})
 
-    # Grupları soldan sağa sırala
     x_gruplar.sort(key=lambda g: g["x"])
 
     puan_gruplari = []
@@ -184,7 +178,6 @@ def sutun_baslik_konumlari_bul(ilk_sayfa, header_y):
         elif "PUAN" in temiz_b:
             puan_gruplari.append((g["x"], temiz_b))
 
-    # Puan sütunlarını soldan sağa sırala: ilki ÖNCEKİ PUAN, ikincisi DÖNEM İÇİ PUAN
     puan_gruplari.sort(key=lambda item: item[0])
     for px, p_metin in puan_gruplari:
         if "ONCEKI" in p_metin:
@@ -192,14 +185,12 @@ def sutun_baslik_konumlari_bul(ilk_sayfa, header_y):
         elif "DONEM" in p_metin or "ICI" in p_metin:
             sutun_x["DONEM_ICI_PUAN"] = px
 
-    # Eğer iki puan grubu bulundu ama biri 'ONCEKI' veya 'DONEM ICI' olarak etiketlenemediyse konum sırasından ata
     if len(puan_gruplari) >= 2:
         if "ONCEKI_PUAN" not in sutun_x:
             sutun_x["ONCEKI_PUAN"] = puan_gruplari[0][0]
         if "DONEM_ICI_PUAN" not in sutun_x:
             sutun_x["DONEM_ICI_PUAN"] = puan_gruplari[1][0]
 
-    # Eğer başlıklar yan yana tek kutu olarak okunduysa (örn: "Önceki Puan Dönem İçi Puan") sol/sağ kenardan böl
     if "ONCEKI_PUAN" not in sutun_x or "DONEM_ICI_PUAN" not in sutun_x:
         for hk in header_kutular:
             t = normalize_tr(hk["text"])
@@ -249,26 +240,33 @@ def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
     else:
         header_y = sira_kutu["y"]
 
-    # Üst kartlar (Slayt 4 için)
+    # 1. Üst kartlar (Slayt 4 için: Önceki Dönem İlçe Puanı, Dönem İçi İlçe Puanı ve Fark)
     onceki_kart, donem_ici_kart, fark_kart = None, None, None
     for k in ilk_sayfa:
-        if k["y"] >= header_y - 15:
+        if k["y"] >= header_y - 12:
             continue
         t = normalize_tr(k["text"])
         if "ONCEKI" in t and "PUANI" in t:
             onceki_kart = k
         elif "DONEM" in t and "ICI" in t and "PUANI" in t:
             donem_ici_kart = k
-        elif t == "FARK":
+        elif "FARK" in t and "%" not in t:
             fark_kart = k
 
-    kurum_onceki = ust_kart_degeri_bul(ilk_sayfa, onceki_kart, header_y - 5)
-    kurum_donem_ici = ust_kart_degeri_bul(ilk_sayfa, donem_ici_kart, header_y - 5)
-    kurum_fark = ust_kart_degeri_bul(ilk_sayfa, fark_kart, header_y - 5)
+    kurum_onceki = ust_kart_degeri_bul(ilk_sayfa, onceki_kart, header_y - 4)
+    kurum_donem_ici = ust_kart_degeri_bul(ilk_sayfa, donem_ici_kart, header_y - 4)
+    kurum_fark = ust_kart_degeri_bul(ilk_sayfa, fark_kart, header_y - 4)
+
+    # Eğer PDF üstündeki Fark kutusu OCR'da okunamadıysa ama Önceki ve Dönem İçi puanlar varsa farkı hesapla
+    if not kurum_fark and kurum_onceki and kurum_donem_ici:
+        k1 = sayi_cevir(kurum_onceki)
+        k2 = sayi_cevir(kurum_donem_ici)
+        if k1 is not None and k2 is not None:
+            kurum_fark = str(int(round(k2 - k1)))
 
     sutun_x = sutun_baslik_konumlari_bul(ilk_sayfa, header_y)
 
-    # Gösterge tablosunun alt sınırını bul ("Dönem İçi:" alt bilgi satırı)
+    # Gösterge tablosunun alt sınırını bul
     alt_sinir_y = 950.0
     for k in ilk_sayfa:
         if k["y"] > header_y + 30:
@@ -288,35 +286,52 @@ def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
         ]
         sira_x = (sum(sol_rakamlar) / len(sol_rakamlar)) if sol_rakamlar else 50.0
 
-    # Önceki Puan ve Dönem İçi Puan arasındaki eşik sınırını sıkı tut (sütun genişliğinin yarısı)
+    # Önceki Puan ve Dönem İçi Puan arasındaki eşik sınırını sıkı tut
     if "ONCEKI_PUAN" in sutun_x and "DONEM_ICI_PUAN" in sutun_x:
         puan_sutun_mesafe = abs(sutun_x["DONEM_ICI_PUAN"] - sutun_x["ONCEKI_PUAN"])
         max_puan_tolerans = max(22.0, puan_sutun_mesafe * 0.55)
     else:
         max_puan_tolerans = 32.0
 
-    # Fark % sütununun X konumu biliniyorsa, onun hizasındaki sayıları puan sütunlarına sokma
     fark_pdf_x = sutun_x.get("FARK_PDF", None)
     il_ort_x = sutun_x.get("IL_ORT", None)
 
-    gostergeler = {}
+    # 2. Tablo satırlarını ve Sıra sütunundaki rakamları ayrıştır
+    # Not: Bazı ilçelerde (Günyüzü, Han, Mihalgazi, Mihalıççık, Sarıcakaya)
+    # 1, 2, 3, 4, 8 sıra numaraları OCR tarafından ayrı bir dikey blok olarak
+    # satır Y'sinden hafif kayık okunabiliyor. Bu yüzden önce veri satırlarını çıkarıp
+    # Sıra rakamı kendi satırında yoksa Y-sırasına göre eşleştiriyoruz.
+    veri_satirlari = []
+    bagimsiz_sira_rakamlari = []
+
     for s in satirlar:
         if s["y"] <= header_y + 10 or s["y"] >= alt_sinir_y or not s["ogeler"]:
             continue
 
-        sira_aday = min(s["ogeler"], key=lambda o: abs(o["x"] - sira_x))
-        if abs(sira_aday["x"] - sira_x) > 45.0:
-            continue
+        # Satır sadece tek bir Sıra rakamından oluşuyorsa (dikey blok kayması)
+        if len(s["ogeler"]) == 1:
+            tek = s["ogeler"][0]
+            temiz_tek = re.sub(r"[^\d]", "", tek["text"])
+            if temiz_tek in GOSTERGE_SLAYT_MAP and abs(tek["x"] - sira_x) <= 75.0:
+                bagimsiz_sira_rakamlari.append({"y": s["y"], "no": temiz_tek})
+                continue
 
-        sira_temiz = re.sub(r"[^\d]", "", sira_aday["text"])
-        if sira_temiz not in GOSTERGE_SLAYT_MAP:
-            continue
+        # Satır içinde Sıra sütunu hizasında rakam var mı kontrol et
+        sira_aday = None
+        for o in s["ogeler"]:
+            if abs(o["x"] - sira_x) <= 55.0:
+                temiz_no = re.sub(r"[^\d]", "", o["text"])
+                if temiz_no in GOSTERGE_SLAYT_MAP:
+                    sira_aday = o
+                    break
 
+        sira_no = re.sub(r"[^\d]", "", sira_aday["text"]) if sira_aday else None
+
+        # Satırdaki diğer veri öğelerini (Önceki Dönem, A, B, Dönem İçi, Önceki Puan, Dönem İçi Puan) topla
         sv = {
             "onceki_donem": "", "A": "", "B": "", "donem_ici": "",
             "onceki_puan": "", "donem_ici_puan": "", "fark": ""
         }
-
         alan_map = {
             "ONCEKI_DONEM": "onceki_donem",
             "A": "A",
@@ -326,18 +341,16 @@ def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
             "DONEM_ICI_PUAN": "donem_ici_puan"
         }
 
+        dolu_alan_sayisi = 0
         for oge in s["ogeler"]:
             if oge is sira_aday:
                 continue
             ham_metin = oge["text"].replace("|", "").strip()
 
-            # '%' veya sonunda '+'/'-' işareti olan değerler Değişim Yüzdesi veya Fark % sütunudur -> puan sütununa alma!
             if "%" in ham_metin or ham_metin.endswith("+") or ham_metin.endswith("-"):
                 continue
-
             if not re.match(r"^[+-]?\s*\d+(?:[.,]\d+)?$", ham_metin):
                 continue
-
             if not sutun_x:
                 continue
 
@@ -345,23 +358,55 @@ def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
             mesafe = abs(sutun_x[en_yakin] - oge["x"])
 
             if en_yakin in ("ONCEKI_PUAN", "DONEM_ICI_PUAN"):
-                # Fark % veya İl Ortalaması sütununa daha yakınsa alma
                 if fark_pdf_x is not None and abs(fark_pdf_x - oge["x"]) < mesafe:
                     continue
                 if il_ort_x is not None and abs(il_ort_x - oge["x"]) < mesafe:
                     continue
                 if mesafe <= max_puan_tolerans:
                     sv[alan_map[en_yakin]] = ham_metin
+                    dolu_alan_sayisi += 1
             elif en_yakin in alan_map and mesafe <= 45.0:
                 sv[alan_map[en_yakin]] = ham_metin
+                dolu_alan_sayisi += 1
 
+        if sira_no or dolu_alan_sayisi >= 2:
+            veri_satirlari.append({"y": s["y"], "sira_no": sira_no, "sv": sv})
+
+    # Sıra numarası kendi satırında bulunamayan satırlara (örn. Günyüzü 1. satır),
+    # bağımsız okunan sıra rakamlarını veya eksik kalan ilk gösterge numarasını (1) ata
+    kullanilan_nolar = {vs["sira_no"] for vs in veri_satirlari if vs["sira_no"]}
+    eksik_satirlar = [vs for vs in veri_satirlari if not vs["sira_no"]]
+
+    if eksik_satirlar:
+        # Önce bağımsız sıra rakamlarıyla Y sırasına göre eşleştir
+        uygun_bagimsiz = [b for b in bagimsiz_sira_rakamlari if b["no"] not in kullanilan_nolar]
+        uygun_bagimsiz.sort(key=lambda x: x["y"])
+        eksik_satirlar.sort(key=lambda x: x["y"])
+
+        for vs, b in zip(eksik_satirlar, uygun_bagimsiz):
+            vs["sira_no"] = b["no"]
+            kullanilan_nolar.add(b["no"])
+
+        # Hala numarasız kalan en üstteki satır varsa ve "1" henüz kullanılmadıysa "1" olarak ata
+        kalan_eksikler = [vs for vs in veri_satirlari if not vs["sira_no"]]
+        tum_sirali_nolar = ["1", "2", "3", "4", "8", "10", "11", "12", "13", "14", "15", "16", "17"]
+        kullanilmayan_nolar = [n for n in tum_sirali_nolar if n not in kullanilan_nolar]
+        for vs, aday_no in zip(kalan_eksikler, kullanilmayan_nolar):
+            vs["sira_no"] = aday_no
+            kullanilan_nolar.add(aday_no)
+
+    gostergeler = {}
+    for vs in veri_satirlari:
+        sira_temiz = vs["sira_no"]
+        if not sira_temiz or sira_temiz not in GOSTERGE_SLAYT_MAP:
+            continue
+        sv = vs["sv"]
         p1 = sayi_cevir(sv["onceki_puan"])
         p2 = sayi_cevir(sv["donem_ici_puan"])
         if sv["onceki_puan"] and sv["donem_ici_puan"] and p1 is not None and p2 is not None:
             sv["fark"] = fark_formatla(p2 - p1)
         else:
             sv["fark"] = ""
-
         gostergeler[sira_temiz] = sv
 
     return {
@@ -419,7 +464,7 @@ def adim1_pdflerden_excele(klasor, log_fn):
                 gv["fark"]
             ])
 
-        log_fn(f"  -> {veri['ilce']} Excel'e yazıldı ({len(veri['gostergeler'])} gösterge).")
+        log_fn(f"  -> {veri['ilce']} Excel'e yazıldı ({len(veri['gostergeler'])} gösterge | Fark: {veri['kurum_fark'] or '-'}).")
 
     excel_yolu = os.path.join(klasor, "GOREN_VERILER.xlsx")
     wb.save(excel_yolu)
@@ -453,6 +498,7 @@ def adim2_excelden_sunuma(klasor, log_fn):
 
     prs = Presentation(sablon_yolu)
 
+    # Slayt 4 (indeks 3) güncelleme
     ozet_tablo = slayt_tablosu_bul(prs.slides[3])
     if ozet_tablo:
         for row_vals in ws_ozet.iter_rows(min_row=2, values_only=True):
@@ -470,6 +516,7 @@ def adim2_excelden_sunuma(klasor, log_fn):
                     hucre_guncelle(row.cells[3], val_fark)
                     break
 
+    # Gösterge Slaytları (7, 9, 11, ..., 31) güncelleme
     for row_vals in ws_detay.iter_rows(min_row=2, values_only=True):
         if not row_vals or not row_vals[0] or not row_vals[1]:
             continue
