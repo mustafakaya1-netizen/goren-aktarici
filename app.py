@@ -4,6 +4,7 @@ import re
 import traceback
 import threading
 
+
 def acilis_hatasi_yaz(mesaj):
     try:
         hedef = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "hata_log.txt")
@@ -12,13 +13,14 @@ def acilis_hatasi_yaz(mesaj):
     except Exception:
         pass
 
+
 try:
     import tkinter as tk
     from tkinter import filedialog, messagebox, scrolledtext
     import fitz  # PyMuPDF
     from rapidocr_onnxruntime import RapidOCR
     from pptx import Presentation
-except Exception as e:
+except Exception:
     acilis_hatasi_yaz(f"Kutuphane yukleme hatasi:\n{traceback.format_exc()}")
     sys.exit(1)
 
@@ -317,4 +319,173 @@ def pdf_verilerini_ayikla(pdf_path, ocr_engine, log_fn):
                 if re.match(r"^-?\d+(?:[.,]\d+)?$", temiz):
                     sayilar.append(temiz)
             if len(sayilar) >= 1:
-                satir_verisi["
+                satir_verisi["onceki_donem"] = sayilar[0]
+            if len(sayilar) >= 2:
+                satir_verisi["A"] = sayilar[1]
+            if len(sayilar) >= 3:
+                satir_verisi["B"] = sayilar[2]
+            if len(sayilar) >= 4:
+                satir_verisi["donem_ici"] = sayilar[3]
+            if len(sayilar) >= 6:
+                satir_verisi["onceki_puan"] = sayilar[-2]
+                satir_verisi["donem_ici_puan"] = sayilar[-1]
+
+        p1 = sayi_cevir(satir_verisi["onceki_puan"])
+        p2 = sayi_cevir(satir_verisi["donem_ici_puan"])
+        if satir_verisi["onceki_puan"] and satir_verisi["donem_ici_puan"] and p1 is not None and p2 is not None:
+            satir_verisi["fark"] = fark_formatla_standart(p2 - p1)
+        else:
+            satir_verisi["fark"] = ""
+
+        gostergeler[sira_temiz] = satir_verisi
+
+    return {
+        "ilce": bulunan_ilce,
+        "kurum_onceki": kurum_onceki,
+        "kurum_donem_ici": kurum_donem_ici,
+        "kurum_fark": kurum_fark,
+        "gostergeler": gostergeler,
+    }
+
+
+def slayt_tablosu_bul(slide):
+    for shape in slide.shapes:
+        if shape.has_table:
+            return shape.table
+    return None
+
+
+def sunumu_guncelle(klasor, log_fn, btn_baslat):
+    try:
+        pptx_dosyalari = [
+            f for f in os.listdir(klasor)
+            if f.lower().endswith(".pptx") and not f.startswith("~$") and not f.startswith("GOREN_GUNCEL")
+        ]
+        pdf_dosyalari = [f for f in os.listdir(klasor) if f.lower().endswith(".pdf")]
+
+        if not pptx_dosyalari:
+            messagebox.showerror("Hata", "Seçilen klasörde şablon PowerPoint (.pptx) dosyası bulunamadı!")
+            return
+        if not pdf_dosyalari:
+            messagebox.showerror("Hata", "Seçilen klasörde hiç PDF dosyası bulunamadı!")
+            return
+
+        sablon_yolu = os.path.join(klasor, pptx_dosyalari[0])
+        log_fn(f"Şablon sunum yüklendi: {pptx_dosyalari[0]}")
+        log_fn("OCR motoru başlatılıyor (ilk çalıştırmada birkaç saniye sürebilir)...")
+
+        ocr_engine = RapidOCR()
+        prs = Presentation(sablon_yolu)
+
+        for pdf_adi in sorted(pdf_dosyalari):
+            pdf_yolu = os.path.join(klasor, pdf_adi)
+            log_fn(f"Okunuyor: {pdf_adi} ...")
+            veri = pdf_verilerini_ayikla(pdf_yolu, ocr_engine, log_fn)
+            if not veri:
+                continue
+
+            ilce_norm = normalize_tr(veri["ilce"])
+            log_fn(f"  -> {veri['ilce']} tespit edildi ({len(veri['gostergeler'])} gösterge okundu | Fark: {veri['kurum_fark'] or '-'}).")
+
+            # 1. Slayt 4 (indeks 3): İlçe Kurum Puanları Tablosu
+            ozet_tablo = slayt_tablosu_bul(prs.slides[3])
+            if ozet_tablo:
+                for row in ozet_tablo.rows:
+                    if normalize_tr(row.cells[0].text) == ilce_norm:
+                        hucre_guncelle(row.cells[1], veri["kurum_onceki"])
+                        hucre_guncelle(row.cells[2], veri["kurum_donem_ici"])
+                        hucre_guncelle(row.cells[3], veri["kurum_fark"])
+                        break
+
+            # 2. Gösterge Slaytları (7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31)
+            for sira_no, g_veri in veri["gostergeler"].items():
+                slayt_idx = GOSTERGE_SLAYT_MAP.get(sira_no)
+                if slayt_idx is None or slayt_idx >= len(prs.slides):
+                    continue
+                tablo = slayt_tablosu_bul(prs.slides[slayt_idx])
+                if not tablo:
+                    continue
+
+                for row in tablo.rows:
+                    if normalize_tr(row.cells[0].text) == ilce_norm:
+                        hucre_guncelle(row.cells[1], g_veri["onceki_donem"])
+                        hucre_guncelle(row.cells[2], g_veri["A"])
+                        hucre_guncelle(row.cells[3], g_veri["B"])
+                        hucre_guncelle(row.cells[4], g_veri["donem_ici"])
+                        hucre_guncelle(row.cells[5], g_veri["onceki_puan"])
+                        hucre_guncelle(row.cells[6], g_veri["donem_ici_puan"])
+                        hucre_guncelle(row.cells[7], g_veri["fark"])
+                        break
+
+        cikti_yolu = os.path.join(klasor, "GOREN_GUNCEL.pptx")
+        prs.save(cikti_yolu)
+        log_fn(f"\nTAMAMLANDI! Yeni sunum kaydedildi:\n{cikti_yolu}")
+        messagebox.showinfo("İşlem Tamam", "Tüm PDF verileri sunuma aktarıldı!\n\nKaydedilen dosya:\nGOREN_GUNCEL.pptx")
+
+    except Exception as e:
+        log_fn(f"\n[HATA] Beklenmeyen bir sorun oluştu: {str(e)}")
+        messagebox.showerror("Hata", f"İşlem sırasında hata oluştu:\n{str(e)}")
+    finally:
+        btn_baslat.config(state=tk.NORMAL)
+
+
+def arayuz_olustur():
+    pencere = tk.Tk()
+    pencere.title("GÖREN Otomatik Sunum Aktarıcı")
+    pencere.geometry("620x440")
+    pencere.resizable(False, False)
+
+    baslik = tk.Label(pencere, text="GÖREN PDF -> PowerPoint Otomatik Veri Aktarıcı", font=("Segoe UI", 12, "bold"), fg="#b71c1c")
+    baslik.pack(pady=(15, 5))
+
+    aciklama = tk.Label(
+        pencere,
+        text="Şablon sunum (.pptx) ve ilçe PDF dosyalarının bulunduğu klasörü seçip aktarımı başlatın.",
+        font=("Segoe UI", 9)
+    )
+    aciklama.pack(pady=(0, 10))
+
+    cerceve = tk.Frame(pencere)
+    cerceve.pack(fill=tk.X, padx=20)
+
+    klasor_var = tk.StringVar()
+    giris = tk.Entry(cerceve, textvariable=klasor_var, font=("Segoe UI", 9), state="readonly")
+    giris.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4)
+
+    def klasor_sec():
+        secilen = filedialog.askdirectory(title="PDF ve Sunum Klasörünü Seçin")
+        if secilen:
+            klasor_var.set(secilen)
+
+    btn_sec = tk.Button(cerceve, text="Klasör Seç...", font=("Segoe UI", 9), command=klasor_sec)
+    btn_sec.pack(side=tk.RIGHT, padx=(8, 0))
+
+    log_kutusu = scrolledtext.ScrolledText(pencere, height=15, font=("Consolas", 9), state=tk.DISABLED)
+    log_kutusu.pack(fill=tk.BOTH, expand=True, padx=20, pady=12)
+
+    def log_yaz(mesaj):
+        log_kutusu.config(state=tk.NORMAL)
+        log_kutusu.insert(tk.END, mesaj + "\n")
+        log_kutusu.see(tk.END)
+        log_kutusu.config(state=tk.DISABLED)
+
+    def baslat():
+        klasor = klasor_var.get()
+        if not klasor:
+            messagebox.showwarning("Uyarı", "Lütfen önce PDF ve sunumun bulunduğu klasörü seçin.")
+            return
+        btn_baslat.config(state=tk.DISABLED)
+        log_kutusu.config(state=tk.NORMAL)
+        log_kutusu.delete(1.0, tk.END)
+        log_kutusu.config(state=tk.DISABLED)
+        threading.Thread(target=sunumu_guncelle, args=(klasor, log_yaz, btn_baslat), daemon=True).start()
+
+    btn_baslat = tk.Button(
+        pencere,
+        text="PDF'leri Oku ve Sunuma Aktar",
+        font=("Segoe UI", 10, "bold"),
+        bg="#b71c1c",
+        fg="white",
+        command=baslat
+    )
+    btn_baslat.pack(pady=(0, 15), ipadx=1
