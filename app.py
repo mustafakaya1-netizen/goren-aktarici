@@ -7,6 +7,52 @@ import fitz  # PyMuPDF
 from rapidocr_onnxruntime import RapidOCR
 from pptx import Presentation
 
+# PDF'deki gösterge numaralarının sunumdaki slayt numaraları (0-tabanlı indeks: slayt_no - 1)
+# 1: Aile Hekimliğinden Memnuniyet Oranı -> Slayt 7 (indeks 6)
+# 2: Çalışan Memnuniyet Oranı -> Slayt 9 (indeks 8)
+# 3: 6 lı Karma 3.Doz Aşılama Hızı -> Slayt 11 (indeks 10)
+# 4: KKK 2.Doz Aşılama Hızı -> Slayt 13 (indeks 12)
+# 8: HYP Takip Oranı -> Slayt 15 (indeks 14)
+# 10: Meme Kanseri Tarama Yüzdesi -> Slayt 17 (indeks 16)
+# 11: Rahim Ağzı Kanseri Tarama Yüzdesi -> Slayt 19 (indeks 18)
+# 12: En Az Üç Kez İzlenen Lohusa Oranı -> Slayt 21 (indeks 20)
+# 13: Birinci Basamak Müracaat Oranı -> Slayt 23 (indeks 22)
+# 14: Tütün İhbarlarına 2 Saat İçerisindeki Müdahale ve Usulsüzlük Belirleme Yüzdesi -> Slayt 25 (indeks 24)
+# 15: Aile Hekimlerinin Hastaneden Randevu Alma Oranı -> Slayt 27 (indeks 26)
+# 16: Aile Hekimliği Başvuru Başına Antibiyotik İçeren Reçete Sayısı -> Slayt 29 (indeks 28)
+# 17: Aile Hekimliği Toplam İlaç İçindeki Antibiyotik Oranı -> Slayt 31 (indeks 30)
+GOSTERGE_SLAYT_MAP = {
+    "1": 6,
+    "2": 8,
+    "3": 10,
+    "4": 12,
+    "8": 14,
+    "10": 16,
+    "11": 18,
+    "12": 20,
+    "13": 22,
+    "14": 24,
+    "15": 26,
+    "16": 28,
+    "17": 30,
+}
+
+GOSTERGE_ADLARI = {
+    "1": "Aile Hekimliğinden Memnuniyet Oranı",
+    "2": "Çalışan Memnuniyet Oranı",
+    "3": "6 lı Karma 3.Doz Aşılama Hızı",
+    "4": "KKK 2.Doz Aşılama Hızı",
+    "8": "HYP Takip Oranı",
+    "10": "Meme Kanseri Tarama Yüzdesi",
+    "11": "Rahim Ağzı Kanseri Tarama Yüzdesi",
+    "12": "En Az Üç Kez İzlenen Lohusa Oranı",
+    "13": "Birinci Basamak Müracaat Oranı",
+    "14": "Tütün İhbarlarına 2 Saat İçerisindeki Müdahale ve Usulsüzlük Belirleme Yüzdesi",
+    "15": "Aile Hekimlerinin Hastaneden Randevu Alma Oranı",
+    "16": "Aile Hekimliği Başvuru Başına Antibiyotik İçeren Reçete Sayısı",
+    "17": "Aile Hekimliği Toplam İlaç İçindeki Antibiyotik Oranı",
+}
+
 ILCELER = [
     "ODUNPAZARI", "TEPEBAŞI", "ALPU", "BEYLİKOVA", "ÇİFTELER",
     "GÜNYÜZÜ", "HAN", "İNÖNÜ", "MAHMUDİYE", "MİHALGAZİ",
@@ -15,46 +61,57 @@ ILCELER = [
 
 
 def normalize_tr(text):
-    """Tüm Türkçe karakterleri büyük İngilizce karşılıklarına çevirir, satır sonu ve fazla boşlukları tek boşluğa indirir."""
     if not text:
         return ""
     tr_map = str.maketrans("ıİğĞüÜşŞöÖçÇ", "IIGGUUSSOOCC")
-    temiz = str(text).translate(tr_map).upper()
-    temiz = re.sub(r"\s+", " ", temiz).strip()
-    return temiz
+    return text.translate(tr_map).upper().strip()
 
 
 def sayi_cevir(metin):
-    """Türkçe virgüllü veya noktalı sayıyı float'a çevirir; geçersizse None döner."""
+    """Metni sayıya (float) çevirir; boş veya geçersizse None döner."""
     if not metin:
         return None
-    temiz = re.sub(r"[^\d,.-]", "", str(metin)).strip()
-    if not temiz or temiz in ("-", ".", ","):
+    temiz = str(metin).strip().replace("%", "").replace("+", "")
+    if not temiz or temiz == "-":
         return None
     if "," in temiz and "." in temiz:
         temiz = temiz.replace(".", "").replace(",", ".")
     elif "," in temiz:
         temiz = temiz.replace(",", ".")
-    elif temiz.count(".") == 1:
-        parcalar = temiz.split(".")
-        if len(parcalar[1]) == 3 and len(parcalar[0]) >= 1:
-            temiz = temiz.replace(".", "")
     try:
         return float(temiz)
     except ValueError:
         return None
 
 
-def fark_formatla(val):
-    if val is None:
+def fark_formatla_isaretli(fark_val):
+    """Sonuç < 0 ise '-', 0 ise '0', > 0 ise '+' koyarak formatlar."""
+    if fark_val is None:
         return ""
-    if abs(val - round(val)) < 1e-6:
-        return str(int(round(val)))
-    return f"{val:.2f}".replace(".", ",")
+    if abs(fark_val) < 1e-6:
+        return "0"
+    if abs(fark_val - round(fark_val)) < 1e-6:
+        sayi_str = str(int(round(fark_val)))
+    else:
+        sayi_str = f"{fark_val:.2f}".replace(".", ",")
+    if fark_val > 0 and not sayi_str.startswith("+"):
+        return f"+{sayi_str}"
+    return sayi_str
+
+
+def fark_formatla_standart(fark_val):
+    """Gösterge tabloları için standart fark formatı."""
+    if fark_val is None:
+        return ""
+    if abs(fark_val) < 1e-6:
+        return "0"
+    if abs(fark_val - round(fark_val)) < 1e-6:
+        return str(int(round(fark_val)))
+    return f"{fark_val:.2f}".replace(".", ",")
 
 
 def hucre_guncelle(cell, yeni_metin):
-    """Hücrenin mevcut yazı tipini ve boyutunu koruyarak metni günceller."""
+    """Hücrenin mevcut yazı tipini, boyutunu ve hizalamasını koruyarak metni günceller."""
     metin_str = "" if yeni_metin is None else str(yeni_metin)
     if not cell.text_frame.paragraphs:
         cell.text = metin_str
@@ -68,106 +125,47 @@ def hucre_guncelle(cell, yeni_metin):
         p.text = metin_str
 
 
-def pdf_ocr_kutulari_getir(pdf_path, ocr_engine):
-    """Her sayfadaki OCR kutularını koordinatlarıyla döner."""
+def pdf_ocr_oku(pdf_path, ocr_engine):
+    """Resim modundaki PDF'in sayfalarını yüksek çözünürlükle okur ve satır bazlı gruplar."""
     doc = fitz.open(pdf_path)
-    sayfalar_kutular = []
+    tum_satirlar = []
     for page_num in range(len(doc)):
         page = doc[page_num]
         pix = page.get_pixmap(dpi=250)
         img_bytes = pix.tobytes("png")
         result, _ = ocr_engine(img_bytes)
-        kutular = []
-        if result:
-            for box, text, conf in result:
-                x_left = min(pt[0] for pt in box)
-                x_right = max(pt[0] for pt in box)
-                y_top = min(pt[1] for pt in box)
-                y_bottom = max(pt[1] for pt in box)
-                kutular.append({
-                    "x": (x_left + x_right) / 2.0,
-                    "y": (y_top + y_bottom) / 2.0,
-                    "x_left": x_left,
-                    "x_right": x_right,
-                    "y_top": y_top,
-                    "y_bottom": y_bottom,
-                    "text": text.strip()
-                })
-        sayfalar_kutular.append(kutular)
-    return sayfalar_kutular
+        if not result:
+            continue
 
+        items = []
+        for box, text, conf in result:
+            y_center = sum(pt[1] for pt in box) / 4.0
+            x_left = min(pt[0] for pt in box)
+            items.append((y_center, x_left, text.strip()))
 
-def satirlara_bol(kutular, y_tolerans=15):
-    sirali = sorted(kutular, key=lambda k: k["y"])
-    satirlar = []
-    for k in sirali:
-        eklendi = False
+        items.sort(key=lambda x: x[0])
+        satirlar = []
+        for y, x, txt in items:
+            eklendi = False
+            for satir in satirlar:
+                if abs(satir["y"] - y) < 14:
+                    satir["ogeler"].append((x, txt))
+                    eklendi = True
+                    break
+            if not eklendi:
+                satirlar.append({"y": y, "ogeler": [(x, txt)]})
+
         for s in satirlar:
-            if abs(s["y"] - k["y"]) <= y_tolerans:
-                s["ogeler"].append(k)
-                s["y"] = sum(o["y"] for o in s["ogeler"]) / len(s["ogeler"])
-                eklendi = True
-                break
-        if not eklendi:
-            satirlar.append({"y": k["y"], "ogeler": [k]})
-    for s in satirlar:
-        s["ogeler"].sort(key=lambda o: o["x"])
-    return satirlar
-
-
-def tablo_disi_ust_puanlari_bul(ilk_sayfa):
-    """
-    PDF'deki tablonun üstünde ayrı bir alanda duran
-    'ÖNCEKİ DÖNEM İLÇE PUANI' ve 'DÖNEM İÇİ İLÇE PUANI' kutularını bulur.
-    """
-    onceki_kutu = None
-    donem_ici_kutu = None
-    tablo_baslangic_y = None
-
-    for k in ilk_sayfa:
-        t = normalize_tr(k["text"])
-        if "SIRA" == t or "DEGISIM" in t or "ORTALAMASI" in t:
-            if tablo_baslangic_y is None or k["y"] < tablo_baslangic_y:
-                tablo_baslangic_y = k["y"]
-        if "ONCEKI" in t and "ILCE" in t and "PUANI" in t:
-            onceki_kutu = k
-        elif "DONEM" in t and "ILCE" in t and "PUANI" in t:
-            donem_ici_kutu = k
-
-    # Tablonun üst sınırı bilinmiyorsa üst %25'lik alanı tara
-    ust_sinir_y = tablo_baslangic_y if tablo_baslangic_y is not None else 420
-
-    sayisal_adaylar = [
-        k for k in ilk_sayfa
-        if k["y"] < ust_sinir_y and re.match(r"^\d+(?:[.,]\d+)?$", k["text"].strip())
-    ]
-
-    kurum_onceki = ""
-    kurum_donem_ici = ""
-
-    if onceki_kutu and sayisal_adaylar:
-        # Başlığın altında (y > baslik_y) ve yatayda en yakın sayıyı seç
-        altindakiler = [c for c in sayisal_adaylar if c["y"] > onceki_kutu["y"]]
-        havuz = altindakiler if altindakiler else sayisal_adaylar
-        en_yakin = min(havuz, key=lambda c: abs(c["x"] - onceki_kutu["x"]) + abs(c["y"] - onceki_kutu["y"]) * 0.5)
-        if abs(en_yakin["x"] - onceki_kutu["x"]) < 220:
-            kurum_onceki = en_yakin["text"].strip()
-
-    if donem_ici_kutu and sayisal_adaylar:
-        altindakiler = [c for c in sayisal_adaylar if c["y"] > donem_ici_kutu["y"]]
-        havuz = altindakiler if altindakiler else sayisal_adaylar
-        en_yakin = min(havuz, key=lambda c: abs(c["x"] - donem_ici_kutu["x"]) + abs(c["y"] - donem_ici_kutu["y"]) * 0.5)
-        if abs(en_yakin["x"] - donem_ici_kutu["x"]) < 220:
-            kurum_donem_ici = en_yakin["text"].strip()
-
-    return kurum_onceki, kurum_donem_ici
+            s["ogeler"].sort(key=lambda k: k[0])
+            tum_satirlar.append([t for _, t in s["ogeler"]])
+    return tum_satirlar
 
 
 def pdf_verilerini_ayikla(pdf_path, ocr_engine, log_fn):
-    sayfalar_kutular = pdf_ocr_kutulari_getir(pdf_path, ocr_engine)
+    satirlar = pdf_ocr_oku(pdf_path, ocr_engine)
     dosya_adi = normalize_tr(os.path.basename(pdf_path))
 
-    # 1. İlçe Adını Tespit Et
+    # 1. İlçe Adını Bul
     bulunan_ilce = None
     for ilce in ILCELER:
         if normalize_tr(ilce) in dosya_adi:
@@ -175,156 +173,80 @@ def pdf_verilerini_ayikla(pdf_path, ocr_engine, log_fn):
             break
 
     if not bulunan_ilce:
-        for kutular in sayfalar_kutular:
-            for s in satirlara_bol(kutular):
-                satir_metni = normalize_tr(" ".join(o["text"] for o in s["ogeler"]))
-                for ilce in ILCELER:
-                    if normalize_tr(ilce) in satir_metni:
-                        bulunan_ilce = ilce
-                        break
-                if bulunan_ilce:
+        for s in satirlar:
+            satir_metni = normalize_tr(" ".join(s))
+            for ilce in ILCELER:
+                if normalize_tr(ilce) in satir_metni:
+                    bulunan_ilce = ilce
                     break
             if bulunan_ilce:
                 break
 
     if not bulunan_ilce:
-        log_fn(f"[UYARI] {os.path.basename(pdf_path)} içinde ilçe adı bulunamadı, atlandı.")
+        log_fn(f"[UYARI] {os.path.basename(pdf_path)} içinde ilçe adı tespit edilemedi, atlandı.")
         return None
 
-    ilk_sayfa = sayfalar_kutular[0] if sayfalar_kutular else []
-    satirlar = satirlara_bol(ilk_sayfa)
+    # 2. Üst Kurum Puanlarını Bul (Önceki Dönem İlçe Puanı ve Dönem İçi İlçe Puanı)
+    kurum_onceki = ""
+    kurum_donem_ici = ""
 
-    # 2. Tablo Dışı Üst Kartlar (Slayt 4 için)
-    kurum_onceki_str, kurum_donem_ici_str = tablo_disi_ust_puanlari_bul(ilk_sayfa)
+    for idx, s in enumerate(satirlar):
+        birlesik = normalize_tr(" ".join(s))
+        if "ONCEKI DONEM ILCE PUANI" in birlesik or "DONEM ICI ILCE PUANI" in birlesik:
+            sayilar = re.findall(r"\d+[.,]\d+", " ".join(s))
+            if len(sayilar) >= 2:
+                kurum_onceki = sayilar[0]
+                kurum_donem_ici = sayilar[1]
+            elif idx + 1 < len(satirlar):
+                alt_sayilar = re.findall(r"\d+[.,]\d+", " ".join(satirlar[idx + 1]))
+                if len(alt_sayilar) >= 2:
+                    kurum_onceki = alt_sayilar[0]
+                    kurum_donem_ici = alt_sayilar[1]
 
-    # 3. Tablo Sütun Başlıklarını Bul (Büyük/küçük harf duyarsız, çok satırlı başlık destekli)
-    sira_kutusu = None
-    for k in ilk_sayfa:
-        if normalize_tr(k["text"]) == "SIRA":
-            sira_kutusu = k
-            break
-
-    sutun_x = {}
-    header_y = sira_kutusu["y"] if sira_kutusu else None
-
-    if header_y is not None:
-        # Sıra başlığının hizasındaki tüm üst/alt başlık parçalarını topla
-        header_kutular = [k for k in ilk_sayfa if abs(k["y"] - header_y) <= 45]
-        x_gruplar = []
-        for hk in sorted(header_kutular, key=lambda item: item["x"]):
-            eklendi = False
-            for g in x_gruplar:
-                if abs(g["x"] - hk["x"]) < 42:
-                    g["kutular"].append(hk)
-                    g["x"] = sum(item["x"] for item in g["kutular"]) / len(g["kutular"])
-                    eklendi = True
-                    break
-            if not eklendi:
-                x_gruplar.append({"x": hk["x"], "kutular": [hk]})
-
-        for g in x_gruplar:
-            g["kutular"].sort(key=lambda item: item["y"])
-            birlesik = normalize_tr(" ".join(item["text"] for item in g["kutular"]))
-            if "SIRA" in birlesik:
-                sutun_x["SIRA"] = g["x"]
-            elif "ONCEKI" in birlesik and "DONEM" in birlesik:
-                sutun_x["ONCEKI DONEM"] = g["x"]
-            elif birlesik == "A":
-                sutun_x["A"] = g["x"]
-            elif birlesik == "B":
-                sutun_x["B"] = g["x"]
-            elif "DONEM ICI" in birlesik and "PUAN" not in birlesik:
-                sutun_x["DONEM ICI"] = g["x"]
-            elif "DEGISIM" in birlesik or "YUZDESI" in birlesik:
-                sutun_x["DEGISIM"] = g["x"]
-            elif "ORTALAMASI" in birlesik:
-                sutun_x["IL_ORT"] = g["x"]
-            elif "ONCEKI" in birlesik and "PUAN" in birlesik:
-                sutun_x["ONCEKI PUAN"] = g["x"]
-            elif "DONEM ICI" in birlesik and "PUAN" in birlesik:
-                sutun_x["DONEM ICI PUAN"] = g["x"]
-            elif "FARK" in birlesik:
-                sutun_x["FARK_PDF"] = g["x"]
-            elif "MUAF" in birlesik:
-                sutun_x["MUAF"] = g["x"]
-
-    # 4. Gösterge Satırlarını Ayıkla
+    # 3. Gösterge Satırlarını Ayıkla (Sıra 1..17)
     gostergeler = {}
-    sira_x = sutun_x.get("SIRA", sira_kutusu["x"] if sira_kutusu else 60)
-
     for s in satirlar:
-        if header_y is not None and s["y"] <= header_y + 20:
+        if not s:
             continue
-        if not s["ogeler"]:
-            continue
+        ilk_hucre = s[0].strip()
+        if ilk_hucre in GOSTERGE_SLAYT_MAP:
+            sayilar = []
+            for parca in s[1:]:
+                temiz = parca.replace("%", "").replace("+", "").strip()
+                if re.match(r"^-?\d+(?:[.,]\d+)?$", temiz):
+                    sayilar.append(temiz)
 
-        sira_oge = min(s["ogeler"], key=lambda o: abs(o["x"] - sira_x))
-        if abs(sira_oge["x"] - sira_x) > 60:
-            continue
-        sira_no = sira_oge["text"].strip()
-        if not re.match(r"^\d{1,2}$", sira_no):
-            continue
-
-        satir_verisi = {
-            "ONCEKI DONEM": "",
-            "A": "",
-            "B": "",
-            "DONEM ICI": "",
-            "ONCEKI PUAN": "",
-            "DONEM ICI PUAN": "",
-        }
-
-        if len(sutun_x) >= 5:
-            # Başlık koordinatları bulunduysa her sayıyı en yakın sütun başlığına ata
-            for oge in s["ogeler"]:
-                if oge is sira_oge:
-                    continue
-                metin = oge["text"].strip()
-                if not re.match(r"^[%+-]?\s*\d+(?:[.,]\d+)?\s*[%+-]?$", metin):
-                    continue
-                en_yakin_sutun = min(sutun_x.keys(), key=lambda col: abs(sutun_x[col] - oge["x"]))
-                if abs(sutun_x[en_yakin_sutun] - oge["x"]) < 70 and en_yakin_sutun in satir_verisi:
-                    satir_verisi[en_yakin_sutun] = metin
-        else:
-            # Yedek mekanizma: Başlık OCR'da okunamadıysa satırdaki sayı sırasını kullan
-            sayilar = [
-                o["text"].strip() for o in s["ogeler"]
-                if o is not sira_oge and re.match(r"^[%+-]?\s*\d+(?:[.,]\d+)?\s*[%+-]?$", o["text"].strip())
-            ]
             if len(sayilar) >= 7:
-                satir_verisi["ONCEKI DONEM"] = sayilar[0]
-                satir_verisi["A"] = sayilar[1]
-                satir_verisi["B"] = sayilar[2]
-                satir_verisi["DONEM ICI"] = sayilar[3]
-                satir_verisi["ONCEKI PUAN"] = sayilar[-2]
-                satir_verisi["DONEM ICI PUAN"] = sayilar[-1]
+                onceki_donem = sayilar[0]
+                param_a = sayilar[1]
+                param_b = sayilar[2]
+                donem_ici = sayilar[3]
+                onceki_puan = sayilar[-2]
+                donem_ici_puan = sayilar[-1]
 
-        gostergeler[sira_no] = satir_verisi
+                p1 = sayi_cevir(onceki_puan)
+                p2 = sayi_cevir(donem_ici_puan)
+                if p1 is not None and p2 is not None:
+                    fark_str = fark_formatla_standart(p2 - p1)
+                else:
+                    fark_str = ""
+
+                gostergeler[ilk_hucre] = {
+                    "onceki_donem": onceki_donem,
+                    "A": param_a,
+                    "B": param_b,
+                    "donem_ici": donem_ici,
+                    "onceki_puan": onceki_puan,
+                    "donem_ici_puan": donem_ici_puan,
+                    "fark": fark_str,
+                }
 
     return {
         "ilce": bulunan_ilce,
-        "kurum_onceki": kurum_onceki_str,
-        "kurum_donem_ici": kurum_donem_ici_str,
+        "kurum_onceki": kurum_onceki,
+        "kurum_donem_ici": kurum_donem_ici,
         "gostergeler": gostergeler,
     }
-
-
-def slayttaki_konu_kodunu_bul(slide):
-    """Slayt içindeki metin veya tablolarda 'SYPG-İLÇESM-XX' kodunu arar ve 'XX' rakamını döner."""
-    for shape in slide.shapes:
-        if shape.has_text_frame:
-            metin = normalize_tr(shape.text_frame.text)
-            m = re.search(r"SYPG\s*-\s*ILCESM\s*-\s*(\d+)", metin)
-            if m:
-                return m.group(1)
-        if shape.has_table:
-            for row in shape.table.rows:
-                for cell in row.cells:
-                    metin = normalize_tr(cell.text)
-                    m = re.search(r"SYPG\s*-\s*ILCESM\s*-\s*(\d+)", metin)
-                    if m:
-                        return m.group(1)
-    return None
 
 
 def slayt_tablosu_bul(slide):
@@ -332,33 +254,6 @@ def slayt_tablosu_bul(slide):
         if shape.has_table:
             return shape.table
     return None
-
-
-def ppt_sutun_indeksleri_bul(tablo):
-    """PPT tablosunun başlık satırını büyük/küçük harf ve boşluk duyarsız olarak eşleştirir."""
-    harita = {}
-    if len(tablo.rows) == 0:
-        return harita
-    baslik_satiri = tablo.rows[0]
-    for idx, cell in enumerate(baslik_satiri.cells):
-        b = normalize_tr(cell.text)
-        if "ILCE" in b and idx == 0:
-            harita["ILCE"] = idx
-        elif "ONCEKI" in b and "DONEM" in b:
-            harita["ONCEKI DONEM"] = idx
-        elif b == "A":
-            harita["A"] = idx
-        elif b == "B":
-            harita["B"] = idx
-        elif "DONEM" in b and "ICI" in b and "PUAN" not in b:
-            harita["DONEM ICI"] = idx
-        elif "ONCEKI" in b and "PUAN" in b:
-            harita["ONCEKI PUAN"] = idx
-        elif "DONEM" in b and "ICI" in b and "PUAN" in b:
-            harita["DONEM ICI PUAN"] = idx
-        elif "FARK" in b:
-            harita["FARK"] = idx
-    return harita
 
 
 def sunumu_guncelle(klasor, log_fn, btn_baslat):
@@ -378,94 +273,72 @@ def sunumu_guncelle(klasor, log_fn, btn_baslat):
 
         sablon_yolu = os.path.join(klasor, pptx_dosyalari[0])
         log_fn(f"Şablon sunum yüklendi: {pptx_dosyalari[0]}")
-        log_fn("OCR motoru başlatılıyor...")
+        log_fn("OCR motoru başlatılıyor (ilk çalıştırmada birkaç saniye sürebilir)...")
 
         ocr_engine = RapidOCR()
         prs = Presentation(sablon_yolu)
 
-        # Konu kodu -> İlçe Tablosu eşleştirmesi
-        # Konu kodu (SYPG-İLÇESM-XX) tablo slaydında veya hemen bir önceki açıklama slaydında olabilir!
-        konu_slayt_map = {}
-        son_gorulen_kod = None
-
-        for s_idx, slide in enumerate(prs.slides):
-            bulunan_kod = slayttaki_konu_kodunu_bul(slide)
-            if bulunan_kod:
-                son_gorulen_kod = bulunan_kod
-
-            tablo = slayt_tablosu_bul(slide)
-            if tablo and son_gorulen_kod:
-                ilk_sutun = [normalize_tr(r.cells[0].text) for r in tablo.rows]
-                if any("ODUNPAZARI" in m for m in ilk_sutun):
-                    konu_slayt_map[son_gorulen_kod] = (s_idx + 1, tablo)
-                    son_gorulen_kod = None  # Eşleşti, sıfırla
-
-        log_fn(f"Sunumda eşleşen gösterge tabloları (Kod -> Slayt): { {k: v[0] for k, v in konu_slayt_map.items()} }")
-
         for pdf_adi in sorted(pdf_dosyalari):
             pdf_yolu = os.path.join(klasor, pdf_adi)
-            log_fn(f"\nOkunuyor: {pdf_adi} ...")
+            log_fn(f"Okunuyor: {pdf_adi} ...")
             veri = pdf_verilerini_ayikla(pdf_yolu, ocr_engine, log_fn)
             if not veri:
                 continue
 
             ilce_norm = normalize_tr(veri["ilce"])
-            log_fn(f"  -> İlçe: {veri['ilce']} | Tablo Dışı Önceki: '{veri['kurum_onceki']}' | Dönem İçi: '{veri['kurum_donem_ici']}' | Gösterge Sayısı: {len(veri['gostergeler'])}")
+            log_fn(f"  -> {veri['ilce']} tespit edildi ({len(veri['gostergeler'])} gösterge okundu).")
 
-            # 1. SLAYT 4 (indeks 3): "2026 YILI GÖREN VERİLERİ" tablosu
-            if len(prs.slides) >= 4:
-                ozet_tablo = slayt_tablosu_bul(prs.slides[3])
-                if ozet_tablo:
-                    for row in ozet_tablo.rows:
-                        if normalize_tr(row.cells[0].text) == ilce_norm:
-                            if veri["kurum_onceki"]:
-                                hucre_guncelle(row.cells[1], veri["kurum_onceki"])
-                            if veri["kurum_donem_ici"]:
-                                hucre_guncelle(row.cells[2], veri["kurum_donem_ici"])
+            # 1. Slayt 4 (indeks 3): İlçe Kurum Puanları Tablosu
+            # 1. veri sütunu (cells[1]): Önceki Dönem Puanı
+            # 2. veri sütunu (cells[2]): Dönem İçi Puanı
+            # 3. veri sütunu (cells[3]): Fark (2. sütun - 1. sütun; <0 '-', 0 '0', >0 '+')
+            ozet_tablo = slayt_tablosu_bul(prs.slides[3])
+            if ozet_tablo:
+                for row in ozet_tablo.rows:
+                    if normalize_tr(row.cells[0].text) == ilce_norm:
+                        if veri["kurum_onceki"]:
+                            hucre_guncelle(row.cells[1], veri["kurum_onceki"])
+                        if veri["kurum_donem_ici"]:
+                            hucre_guncelle(row.cells[2], veri["kurum_donem_ici"])
 
-                            v1 = sayi_cevir(row.cells[1].text)
-                            v2 = sayi_cevir(row.cells[2].text)
-                            if v1 is not None and v2 is not None:
-                                hucre_guncelle(row.cells[3], fark_formatla(v2 - v1))
-                            else:
-                                hucre_guncelle(row.cells[3], "")
-                            break
+                        sutun1_val = sayi_cevir(row.cells[1].text)
+                        sutun2_val = sayi_cevir(row.cells[2].text)
+                        if sutun1_val is not None and sutun2_val is not None:
+                            fark_sonuc = sutun2_val - sutun1_val
+                            hucre_guncelle(row.cells[3], fark_formatla_isaretli(fark_sonuc))
+                        else:
+                            hucre_guncelle(row.cells[3], "")
+                        break
 
-            # 2. GÖSTERGE SLAYTLARI
-            aktarilan_sayac = 0
+            # 2. Gösterge Slaytları (7, 9, 11, 13, 15, 17, 19, 21, 23, 25, 27, 29, 31)
             for sira_no, g_veri in veri["gostergeler"].items():
-                if sira_no not in konu_slayt_map:
+                slayt_idx = GOSTERGE_SLAYT_MAP.get(sira_no)
+                if slayt_idx is None or slayt_idx >= len(prs.slides):
                     continue
-                slayt_no, tablo = konu_slayt_map[sira_no]
-                sutun_idx = ppt_sutun_indeksleri_bul(tablo)
+                tablo = slayt_tablosu_bul(prs.slides[slayt_idx])
+                if not tablo:
+                    continue
 
                 for row in tablo.rows:
                     if normalize_tr(row.cells[0].text) == ilce_norm:
-                        for baslik_adi in ["ONCEKI DONEM", "A", "B", "DONEM ICI", "ONCEKI PUAN", "DONEM ICI PUAN"]:
-                            if baslik_adi in sutun_idx:
-                                hucre_guncelle(row.cells[sutun_idx[baslik_adi]], g_veri.get(baslik_adi, ""))
+                        # Sütunlar: 0:İLÇE, 1:ÖNCEKİ DÖNEM, 2:A, 3:B, 4:DÖNEM İÇİ, 5:ÖNCEKİ PUAN, 6:DÖNEM İÇİ PUAN, 7:FARK
+                        hucre_guncelle(row.cells[1], g_veri["onceki_donem"])
+                        hucre_guncelle(row.cells[2], g_veri["A"])
+                        hucre_guncelle(row.cells[3], g_veri["B"])
+                        hucre_guncelle(row.cells[4], g_veri["donem_ici"])
+                        hucre_guncelle(row.cells[5], g_veri["onceki_puan"])
+                        hucre_guncelle(row.cells[6], g_veri["donem_ici_puan"])
 
-                        if "FARK" in sutun_idx:
-                            fark_idx = sutun_idx["FARK"]
-                            onceki_puan_metin = g_veri.get("ONCEKI PUAN", "").strip()
-                            donem_ici_puan_metin = g_veri.get("DONEM ICI PUAN", "").strip()
-
-                            p_onceki = sayi_cevir(onceki_puan_metin)
-                            p_donem = sayi_cevir(donem_ici_puan_metin)
-
-                            if onceki_puan_metin == "" or p_onceki is None or p_donem is None:
-                                hucre_guncelle(row.cells[fark_idx], "")
-                            else:
-                                hucre_guncelle(row.cells[fark_idx], fark_formatla(p_donem - p_onceki))
-                        aktarilan_sayac += 1
+                        if not g_veri["onceki_puan"].strip():
+                            hucre_guncelle(row.cells[7], "")
+                        else:
+                            hucre_guncelle(row.cells[7], g_veri["fark"])
                         break
-
-            log_fn(f"  -> {veri['ilce']} için {aktarilan_sayac} gösterge tablosu güncellendi.")
 
         cikti_yolu = os.path.join(klasor, "GOREN_GUNCEL.pptx")
         prs.save(cikti_yolu)
         log_fn(f"\nTAMAMLANDI! Yeni sunum kaydedildi:\n{cikti_yolu}")
-        messagebox.showinfo("İşlem Tamam", "Veriler sunuma aktarıldı!\n\nKaydedilen dosya:\nGOREN_GUNCEL.pptx")
+        messagebox.showinfo("İşlem Tamam", "Tüm PDF verileri sunuma aktarıldı!\n\nKaydedilen dosya:\nGOREN_GUNCEL.pptx")
 
     except Exception as e:
         log_fn(f"\n[HATA] Beklenmeyen bir sorun oluştu: {str(e)}")
@@ -477,7 +350,7 @@ def sunumu_guncelle(klasor, log_fn, btn_baslat):
 def arayuz_olustur():
     pencere = tk.Tk()
     pencere.title("GÖREN Otomatik Sunum Aktarıcı")
-    pencere.geometry("680x480")
+    pencere.geometry("620x440")
     pencere.resizable(False, False)
 
     baslik = tk.Label(pencere, text="GÖREN PDF -> PowerPoint Otomatik Veri Aktarıcı", font=("Segoe UI", 12, "bold"), fg="#b71c1c")
@@ -505,7 +378,7 @@ def arayuz_olustur():
     btn_sec = tk.Button(cerceve, text="Klasör Seç...", font=("Segoe UI", 9), command=klasor_sec)
     btn_sec.pack(side=tk.RIGHT, padx=(8, 0))
 
-    log_kutusu = scrolledtext.ScrolledText(pencere, height=17, font=("Consolas", 9), state=tk.DISABLED)
+    log_kutusu = scrolledtext.ScrolledText(pencere, height=15, font=("Consolas", 9), state=tk.DISABLED)
     log_kutusu.pack(fill=tk.BOTH, expand=True, padx=20, pady=12)
 
     def log_yaz(mesaj):
