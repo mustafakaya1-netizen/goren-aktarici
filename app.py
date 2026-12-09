@@ -95,6 +95,8 @@ def pdf_ocr_kutulari_getir(pdf_path, ocr_engine):
                 kutular.append({
                     "x": (sum(xs) / 4.0) / w * 1000.0,
                     "y": (sum(ys) / 4.0) / h * 1000.0,
+                    "x_left": min(xs) / w * 1000.0,
+                    "x_right": max(xs) / w * 1000.0,
                     "text": text.strip()
                 })
         sayfalar.append(kutular)
@@ -131,6 +133,82 @@ def ust_kart_degeri_bul(ilk_sayfa, baslik_kutu, ust_sinir_y):
         key=lambda c: abs(c["x"] - baslik_kutu["x"]) + (c["y"] - baslik_kutu["y"]) * 0.4
     )
     return en_yakin["text"].strip() if abs(en_yakin["x"] - baslik_kutu["x"]) < 140 else ""
+
+
+def sutun_baslik_konumlari_bul(ilk_sayfa, header_y):
+    """
+    Sütun başlıklarını ('Önceki Dönem', 'A', 'B', 'Dönem İçi', 'Önceki Puan', 'Dönem İçi Puan', 'Fark %')
+    tek tek anahtar kelimelere göre doğrudan X koordinatlarıyla bulur.
+    """
+    sutun_x = {}
+    header_kutular = [k for k in ilk_sayfa if abs(k["y"] - header_y) <= 32.0]
+
+    # X koordinatına göre dar toleransla (18.0) dikey başlık satırlarını birleştir
+    x_gruplar = []
+    for hk in sorted(header_kutular, key=lambda item: item["x"]):
+        for g in x_gruplar:
+            if abs(g["x"] - hk["x"]) < 18.0:
+                g["kutular"].append(hk)
+                g["x"] = sum(item["x"] for item in g["kutular"]) / len(g["kutular"])
+                break
+        else:
+            x_gruplar.append({"x": hk["x"], "kutular": [hk]})
+
+    # Grupları soldan sağa sırala
+    x_gruplar.sort(key=lambda g: g["x"])
+
+    puan_gruplari = []
+    for g in x_gruplar:
+        g["kutular"].sort(key=lambda item: item["y"])
+        birlesik = normalize_tr(" ".join(item["text"] for item in g["kutular"]))
+        temiz_b = re.sub(r"[^A-Z0-9 %]", "", birlesik).strip()
+
+        if any(w in temiz_b for w in ("SIRA", "SLRA", "5IRA")):
+            sutun_x["SIRA"] = g["x"]
+        elif temiz_b == "A":
+            sutun_x["A"] = g["x"]
+        elif temiz_b == "B":
+            sutun_x["B"] = g["x"]
+        elif "DEGISIM" in temiz_b or "YUZDESI" in temiz_b:
+            sutun_x["DEGISIM"] = g["x"]
+        elif "ORTALAMASI" in temiz_b:
+            sutun_x["IL_ORT"] = g["x"]
+        elif "MUAF" in temiz_b:
+            sutun_x["MUAF"] = g["x"]
+        elif "FARK" in temiz_b or "%" in temiz_b:
+            sutun_x["FARK_PDF"] = g["x"]
+        elif "ONCEKI" in temiz_b and "DONEM" in temiz_b:
+            sutun_x["ONCEKI_DONEM"] = g["x"]
+        elif "DONEM" in temiz_b and "ICI" in temiz_b and "PUAN" not in temiz_b:
+            sutun_x["DONEM_ICI"] = g["x"]
+        elif "PUAN" in temiz_b:
+            puan_gruplari.append((g["x"], temiz_b))
+
+    # Puan sütunlarını soldan sağa sırala: ilki ÖNCEKİ PUAN, ikincisi DÖNEM İÇİ PUAN
+    puan_gruplari.sort(key=lambda item: item[0])
+    for px, p_metin in puan_gruplari:
+        if "ONCEKI" in p_metin:
+            sutun_x["ONCEKI_PUAN"] = px
+        elif "DONEM" in p_metin or "ICI" in p_metin:
+            sutun_x["DONEM_ICI_PUAN"] = px
+
+    # Eğer iki puan grubu bulundu ama biri 'ONCEKI' veya 'DONEM ICI' olarak etiketlenemediyse konum sırasından ata
+    if len(puan_gruplari) >= 2:
+        if "ONCEKI_PUAN" not in sutun_x:
+            sutun_x["ONCEKI_PUAN"] = puan_gruplari[0][0]
+        if "DONEM_ICI_PUAN" not in sutun_x:
+            sutun_x["DONEM_ICI_PUAN"] = puan_gruplari[1][0]
+
+    # Eğer başlıklar yan yana tek kutu olarak okunduysa (örn: "Önceki Puan Dönem İçi Puan") sol/sağ kenardan böl
+    if "ONCEKI_PUAN" not in sutun_x or "DONEM_ICI_PUAN" not in sutun_x:
+        for hk in header_kutular:
+            t = normalize_tr(hk["text"])
+            if "ONCEKI" in t and "PUAN" in t and "DONEM" in t:
+                genislik = hk["x_right"] - hk["x_left"]
+                sutun_x["ONCEKI_PUAN"] = hk["x_left"] + genislik * 0.25
+                sutun_x["DONEM_ICI_PUAN"] = hk["x_left"] + genislik * 0.75
+
+    return sutun_x
 
 
 def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
@@ -171,6 +249,7 @@ def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
     else:
         header_y = sira_kutu["y"]
 
+    # Üst kartlar (Slayt 4 için)
     onceki_kart, donem_ici_kart, fark_kart = None, None, None
     for k in ilk_sayfa:
         if k["y"] >= header_y - 15:
@@ -187,44 +266,15 @@ def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
     kurum_donem_ici = ust_kart_degeri_bul(ilk_sayfa, donem_ici_kart, header_y - 5)
     kurum_fark = ust_kart_degeri_bul(ilk_sayfa, fark_kart, header_y - 5)
 
-    sutun_x = {}
-    header_kutular = [k for k in ilk_sayfa if abs(k["y"] - header_y) <= 28.0]
-    x_gruplar = []
-    for hk in sorted(header_kutular, key=lambda item: item["x"]):
-        for g in x_gruplar:
-            if abs(g["x"] - hk["x"]) < 26.0:
-                g["kutular"].append(hk)
-                g["x"] = sum(item["x"] for item in g["kutular"]) / len(g["kutular"])
-                break
-        else:
-            x_gruplar.append({"x": hk["x"], "kutular": [hk]})
+    sutun_x = sutun_baslik_konumlari_bul(ilk_sayfa, header_y)
 
-    for g in x_gruplar:
-        g["kutular"].sort(key=lambda item: item["y"])
-        birlesik = normalize_tr(" ".join(item["text"] for item in g["kutular"]))
-        temiz_b = re.sub(r"[^A-Z0-9 ]", "", birlesik).strip()
-        if any(w in temiz_b for w in ("SIRA", "SLRA", "5IRA")):
-            sutun_x["SIRA"] = g["x"]
-        elif "ONCEKI" in temiz_b and "DONEM" in temiz_b:
-            sutun_x["ONCEKI_DONEM"] = g["x"]
-        elif temiz_b == "A":
-            sutun_x["A"] = g["x"]
-        elif temiz_b == "B":
-            sutun_x["B"] = g["x"]
-        elif "DONEM ICI" in temiz_b and "PUAN" not in temiz_b:
-            sutun_x["DONEM_ICI"] = g["x"]
-        elif "ONCEKI" in temiz_b and "PUAN" in temiz_b:
-            sutun_x["ONCEKI_PUAN"] = g["x"]
-        elif "DONEM ICI" in temiz_b and "PUAN" in temiz_b:
-            sutun_x["DONEM_ICI_PUAN"] = g["x"]
-        elif "ORTALAMASI" in temiz_b:
-            sutun_x["IL_ORT"] = g["x"]
-        elif "DEGISIM" in temiz_b or "YUZDESI" in temiz_b:
-            sutun_x["DEGISIM"] = g["x"]
-        elif "FARK" in temiz_b:
-            sutun_x["FARK_PDF"] = g["x"]
-        elif "MUAF" in temiz_b:
-            sutun_x["MUAF"] = g["x"]
+    # Gösterge tablosunun alt sınırını bul ("Dönem İçi:" alt bilgi satırı)
+    alt_sinir_y = 950.0
+    for k in ilk_sayfa:
+        if k["y"] > header_y + 30:
+            t = normalize_tr(k["text"])
+            if "TUTUN IHBARLARINA" in t or "SON GUNCELLEME" in t or "A PARAMETRESI" in t:
+                alt_sinir_y = min(alt_sinir_y, k["y"] - 8.0)
 
     if "SIRA" in sutun_x:
         sira_x = sutun_x["SIRA"]
@@ -233,14 +283,25 @@ def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
     else:
         sol_rakamlar = [
             k["x"] for k in ilk_sayfa
-            if k["y"] > header_y + 10 and k["x"] < 150
+            if header_y + 10 < k["y"] < alt_sinir_y and k["x"] < 150
             and re.sub(r"[^\d]", "", k["text"]) in GOSTERGE_SLAYT_MAP
         ]
         sira_x = (sum(sol_rakamlar) / len(sol_rakamlar)) if sol_rakamlar else 50.0
 
+    # Önceki Puan ve Dönem İçi Puan arasındaki eşik sınırını sıkı tut (sütun genişliğinin yarısı)
+    if "ONCEKI_PUAN" in sutun_x and "DONEM_ICI_PUAN" in sutun_x:
+        puan_sutun_mesafe = abs(sutun_x["DONEM_ICI_PUAN"] - sutun_x["ONCEKI_PUAN"])
+        max_puan_tolerans = max(22.0, puan_sutun_mesafe * 0.55)
+    else:
+        max_puan_tolerans = 32.0
+
+    # Fark % sütununun X konumu biliniyorsa, onun hizasındaki sayıları puan sütunlarına sokma
+    fark_pdf_x = sutun_x.get("FARK_PDF", None)
+    il_ort_x = sutun_x.get("IL_ORT", None)
+
     gostergeler = {}
     for s in satirlar:
-        if s["y"] <= header_y + 10 or not s["ogeler"]:
+        if s["y"] <= header_y + 10 or s["y"] >= alt_sinir_y or not s["ogeler"]:
             continue
 
         sira_aday = min(s["ogeler"], key=lambda o: abs(o["x"] - sira_x))
@@ -256,43 +317,43 @@ def pdf_oku_tek(pdf_path, ocr_engine, log_fn):
             "onceki_puan": "", "donem_ici_puan": "", "fark": ""
         }
 
-        if "ONCEKI_PUAN" in sutun_x and "DONEM_ICI_PUAN" in sutun_x:
-            alan_map = {
-                "ONCEKI_DONEM": "onceki_donem",
-                "A": "A",
-                "B": "B",
-                "DONEM_ICI": "donem_ici",
-                "ONCEKI_PUAN": "onceki_puan",
-                "DONEM_ICI_PUAN": "donem_ici_puan"
-            }
-            for oge in s["ogeler"]:
-                if oge is sira_aday:
+        alan_map = {
+            "ONCEKI_DONEM": "onceki_donem",
+            "A": "A",
+            "B": "B",
+            "DONEM_ICI": "donem_ici",
+            "ONCEKI_PUAN": "onceki_puan",
+            "DONEM_ICI_PUAN": "donem_ici_puan"
+        }
+
+        for oge in s["ogeler"]:
+            if oge is sira_aday:
+                continue
+            ham_metin = oge["text"].replace("|", "").strip()
+
+            # '%' veya sonunda '+'/'-' işareti olan değerler Değişim Yüzdesi veya Fark % sütunudur -> puan sütununa alma!
+            if "%" in ham_metin or ham_metin.endswith("+") or ham_metin.endswith("-"):
+                continue
+
+            if not re.match(r"^[+-]?\s*\d+(?:[.,]\d+)?$", ham_metin):
+                continue
+
+            if not sutun_x:
+                continue
+
+            en_yakin = min(sutun_x.keys(), key=lambda col: abs(sutun_x[col] - oge["x"]))
+            mesafe = abs(sutun_x[en_yakin] - oge["x"])
+
+            if en_yakin in ("ONCEKI_PUAN", "DONEM_ICI_PUAN"):
+                # Fark % veya İl Ortalaması sütununa daha yakınsa alma
+                if fark_pdf_x is not None and abs(fark_pdf_x - oge["x"]) < mesafe:
                     continue
-                metin = oge["text"].replace("|", "").strip()
-                if not re.match(r"^[+-]?\s*\d+(?:[.,]\d+)?$", metin):
+                if il_ort_x is not None and abs(il_ort_x - oge["x"]) < mesafe:
                     continue
-                en_yakin = min(sutun_x.keys(), key=lambda col: abs(sutun_x[col] - oge["x"]))
-                if abs(sutun_x[en_yakin] - oge["x"]) < 48.0 and en_yakin in alan_map:
-                    sv[alan_map[en_yakin]] = metin
-        else:
-            sayilar = []
-            for p in s["ogeler"]:
-                if p is sira_aday:
-                    continue
-                temiz = p["text"].replace("|", "").replace("%", "").replace("+", "").strip()
-                if re.match(r"^-?\d+(?:[.,]\d+)?$", temiz):
-                    sayilar.append(temiz)
-            if len(sayilar) >= 1:
-                sv["onceki_donem"] = sayilar[0]
-            if len(sayilar) >= 2:
-                sv["A"] = sayilar[1]
-            if len(sayilar) >= 3:
-                sv["B"] = sayilar[2]
-            if len(sayilar) >= 4:
-                sv["donem_ici"] = sayilar[3]
-            if len(sayilar) >= 6:
-                sv["onceki_puan"] = sayilar[-2]
-                sv["donem_ici_puan"] = sayilar[-1]
+                if mesafe <= max_puan_tolerans:
+                    sv[alan_map[en_yakin]] = ham_metin
+            elif en_yakin in alan_map and mesafe <= 45.0:
+                sv[alan_map[en_yakin]] = ham_metin
 
         p1 = sayi_cevir(sv["onceki_puan"])
         p2 = sayi_cevir(sv["donem_ici_puan"])
