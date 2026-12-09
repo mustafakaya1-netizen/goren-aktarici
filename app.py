@@ -1,11 +1,26 @@
 import os
+import sys
 import re
+import traceback
 import threading
-import tkinter as tk
-from tkinter import filedialog, messagebox, scrolledtext
-import fitz  # PyMuPDF
-from rapidocr_onnxruntime import RapidOCR
-from pptx import Presentation
+
+def acilis_hatasi_yaz(mesaj):
+    try:
+        hedef = os.path.join(os.path.dirname(os.path.abspath(sys.argv[0])), "hata_log.txt")
+        with open(hedef, "w", encoding="utf-8") as f:
+            f.write(mesaj)
+    except Exception:
+        pass
+
+try:
+    import tkinter as tk
+    from tkinter import filedialog, messagebox, scrolledtext
+    import fitz  # PyMuPDF
+    from rapidocr_onnxruntime import RapidOCR
+    from pptx import Presentation
+except Exception as e:
+    acilis_hatasi_yaz(f"Kutuphane yukleme hatasi:\n{traceback.format_exc()}")
+    sys.exit(1)
 
 # PDF'deki gösterge numaralarının sunumdaki slayt numaraları (0-tabanlı indeks: slayt_no - 1)
 GOSTERGE_SLAYT_MAP = {
@@ -174,4 +189,132 @@ def pdf_verilerini_ayikla(pdf_path, ocr_engine, log_fn):
     ilk_sayfa = sayfalar_kutular[0] if sayfalar_kutular else []
     satirlar = satirlara_bol(ilk_sayfa)
 
-    # 2. Tablo Başlık Satırını Bul (Sütun X koordinatları ve üst kart
+    # 2. Tablo Başlık Satırını Bul
+    sira_kutu = None
+    for k in ilk_sayfa:
+        t = normalize_tr(k["text"])
+        if t == "SIRA" or (t.startswith("SIRA") and len(t) <= 6):
+            sira_kutu = k
+            break
+
+    header_y = sira_kutu["y"] if sira_kutu else 350
+
+    # 3. Üst Kartlar: ÖNCEKİ DÖNEM İLÇE PUANI, DÖNEM İÇİ İLÇE PUANI ve FARK
+    onceki_kart_kutu = None
+    donem_ici_kart_kutu = None
+    fark_kart_kutu = None
+
+    for k in ilk_sayfa:
+        if k["y"] >= header_y - 25:
+            continue
+        t = normalize_tr(k["text"])
+        if "ONCEKI" in t and "PUANI" in t:
+            onceki_kart_kutu = k
+        elif "DONEM" in t and "ICI" in t and "PUANI" in t:
+            donem_ici_kart_kutu = k
+        elif t == "FARK":
+            fark_kart_kutu = k
+
+    kurum_onceki = ust_kart_degeri_bul(ilk_sayfa, onceki_kart_kutu, header_y - 10)
+    kurum_donem_ici = ust_kart_degeri_bul(ilk_sayfa, donem_ici_kart_kutu, header_y - 10)
+    kurum_fark = ust_kart_degeri_bul(ilk_sayfa, fark_kart_kutu, header_y - 10)
+
+    # 4. Tablo Sütun Başlıklarının X Koordinatlarını Grupla
+    sutun_x = {}
+    header_kutular = [k for k in ilk_sayfa if abs(k["y"] - header_y) <= 45]
+    x_gruplar = []
+    for hk in sorted(header_kutular, key=lambda item: item["x"]):
+        eklendi = False
+        for g in x_gruplar:
+            if abs(g["x"] - hk["x"]) < 38:
+                g["kutular"].append(hk)
+                g["x"] = sum(item["x"] for item in g["kutular"]) / len(g["kutular"])
+                eklendi = True
+                break
+        if not eklendi:
+            x_gruplar.append({"x": hk["x"], "kutular": [hk]})
+
+    for g in x_gruplar:
+        g["kutular"].sort(key=lambda item: item["y"])
+        birlesik = normalize_tr(" ".join(item["text"] for item in g["kutular"]))
+        if "SIRA" in birlesik:
+            sutun_x["SIRA"] = g["x"]
+        elif "ONCEKI" in birlesik and "DONEM" in birlesik:
+            sutun_x["ONCEKI_DONEM"] = g["x"]
+        elif birlesik == "A":
+            sutun_x["A"] = g["x"]
+        elif birlesik == "B":
+            sutun_x["B"] = g["x"]
+        elif "DONEM ICI" in birlesik and "PUAN" not in birlesik:
+            sutun_x["DONEM_ICI"] = g["x"]
+        elif "DEGISIM" in birlesik or "YUZDESI" in birlesik:
+            sutun_x["DEGISIM"] = g["x"]
+        elif "ORTALAMASI" in birlesik:
+            sutun_x["IL_ORT"] = g["x"]
+        elif "ONCEKI" in birlesik and "PUAN" in birlesik:
+            sutun_x["ONCEKI_PUAN"] = g["x"]
+        elif "DONEM ICI" in birlesik and "PUAN" in birlesik:
+            sutun_x["DONEM_ICI_PUAN"] = g["x"]
+        elif "FARK" in birlesik:
+            sutun_x["FARK_PDF"] = g["x"]
+        elif "MUAF" in birlesik:
+            sutun_x["MUAF"] = g["x"]
+
+    # 5. Gösterge Satırlarını Ayıkla
+    gostergeler = {}
+    sira_x = sutun_x.get("SIRA", sira_kutu["x"] if sira_kutu else 60)
+
+    for s in satirlar:
+        if s["y"] <= header_y + 18:
+            continue
+        if not s["ogeler"]:
+            continue
+
+        sira_aday = min(s["ogeler"], key=lambda o: abs(o["x"] - sira_x))
+        if abs(sira_aday["x"] - sira_x) > 55:
+            continue
+
+        sira_temiz = re.sub(r"[^\d]", "", sira_aday["text"])
+        if sira_temiz not in GOSTERGE_SLAYT_MAP:
+            continue
+
+        satir_verisi = {
+            "onceki_donem": "",
+            "A": "",
+            "B": "",
+            "donem_ici": "",
+            "onceki_puan": "",
+            "donem_ici_puan": "",
+            "fark": "",
+        }
+
+        if "ONCEKI_PUAN" in sutun_x and "DONEM_ICI_PUAN" in sutun_x:
+            sutun_anahtar_map = {
+                "ONCEKI_DONEM": "onceki_donem",
+                "A": "A",
+                "B": "B",
+                "DONEM_ICI": "donem_ici",
+                "ONCEKI_PUAN": "onceki_puan",
+                "DONEM_ICI_PUAN": "donem_ici_puan",
+            }
+            for oge in s["ogeler"]:
+                if oge is sira_aday:
+                    continue
+                metin = oge["text"].replace("|", "").strip()
+                if not re.match(r"^[+-]?\s*\d+(?:[.,]\d+)?$", metin):
+                    continue
+
+                en_yakin_sutun = min(sutun_x.keys(), key=lambda col: abs(sutun_x[col] - oge["x"]))
+                if abs(sutun_x[en_yakin_sutun] - oge["x"]) < 65 and en_yakin_sutun in sutun_anahtar_map:
+                    hedef_alan = sutun_anahtar_map[en_yakin_sutun]
+                    satir_verisi[hedef_alan] = metin
+        else:
+            sayilar = []
+            for parca in s["ogeler"]:
+                if parca is sira_aday:
+                    continue
+                temiz = parca["text"].replace("|", "").replace("%", "").replace("+", "").strip()
+                if re.match(r"^-?\d+(?:[.,]\d+)?$", temiz):
+                    sayilar.append(temiz)
+            if len(sayilar) >= 1:
+                satir_verisi["
